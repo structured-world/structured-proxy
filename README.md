@@ -877,7 +877,10 @@ grpc-gateway do, so the same service works behind any of them.
 - a value gRPC metadata cannot carry (empty, a character outside visible ASCII
   and space, or bad base64 under a `-bin` key) is refused with
   `INVALID_ARGUMENT` (400) naming the header, since gRPC lets a receiver
-  silently drop such a value;
+  silently drop such a value. A route whose protocol has its own error format
+  (an RFC 9449 token endpoint answering `invalid_dpop_proof`) gets that answer
+  from `ProxyServer::with_forwarded_header_refusal`; the request still never
+  reaches the upstream;
 - a listed name that is not a gRPC metadata key (letters, digits, `_`, `-`,
   `.`) stops the proxy at startup.
 
@@ -1349,6 +1352,11 @@ The hooks are:
   upstream's `google.rpc.Status` details (see [Error responses](#error-responses)).
 - **`with_denied_response_headers`**: keeps upstream response metadata keys
   off the HTTP responses (see [Upstream controls](#upstream-controls)).
+- **`with_forwarded_header_refusal`**: answers a transcoded request refused
+  because a forwarded header carries a value gRPC metadata cannot carry, with
+  the status, headers and body of your choice (the request view and the
+  header's name in, a response or `None` for the default body out). The
+  request is refused whatever the hook answers.
 
 ## JWT verification
 
