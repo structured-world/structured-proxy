@@ -46,6 +46,7 @@ use tonic::metadata::MetadataMap;
 use crate::client_address::ClientAddress;
 use crate::config::AliasConfig;
 use crate::guard::BoxedService;
+use crate::hooks::{ForwardedHeaderRefusal, RequestParts};
 use crate::received::ReceivedRequest;
 use crate::service::ConnectionInfo;
 use crate::upstream::Upstream;
@@ -159,6 +160,18 @@ struct RouteEntry {
     /// Response metadata keys the operator keeps off the HTTP response, on top
     /// of the ones that never go there.
     denied_headers: Arc<[HeaderName]>,
+    /// The embedder's answer to a request refused for a forwarded header.
+    refusal: Option<Refusal>,
+}
+
+/// The embedder's [`ForwardedHeaderRefusal`], shared by every route.
+#[derive(Clone)]
+pub(crate) struct Refusal(Arc<dyn ForwardedHeaderRefusal>);
+
+impl std::fmt::Debug for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ForwardedHeaderRefusal")
+    }
 }
 
 impl RouteEntry {
@@ -196,6 +209,7 @@ pub struct TranscodeOptions {
     pub(crate) ndjson_envelope: bool,
     pub(crate) denied_response_headers: Arc<[HeaderName]>,
     pub(crate) selection: RpcSelection,
+    pub(crate) refusal: Option<Refusal>,
 }
 
 impl TranscodeOptions {
@@ -235,6 +249,18 @@ impl TranscodeOptions {
         names: impl IntoIterator<Item = HeaderName>,
     ) -> Self {
         self.denied_response_headers = names.into_iter().collect();
+        self
+    }
+
+    /// Let `refusal` decide the response to a request refused because a
+    /// forwarded header carries a value gRPC metadata cannot carry; the
+    /// request still never reaches the upstream. Without it the answer is
+    /// `INVALID_ARGUMENT` (400) naming the header.
+    pub fn with_forwarded_header_refusal(
+        mut self,
+        refusal: Arc<dyn ForwardedHeaderRefusal>,
+    ) -> Self {
+        self.refusal = Some(Refusal(refusal));
         self
     }
 }
@@ -642,6 +668,7 @@ fn path_tables(
         }
         binding.entry.ndjson_envelope = options.ndjson_envelope;
         binding.entry.denied_headers = options.denied_response_headers.clone();
+        binding.entry.refusal = options.refusal.clone();
         match by_shape.get(&binding.mount.shape) {
             Some(&index) => tables[index].add(binding.mount, binding.entry),
             None => {
@@ -898,15 +925,13 @@ async fn begin<S: TranscodeState>(
         Ok(body) => body,
         Err(rejection) => return Begun::Answered(rejection.into_response()),
     };
-    let entry = routes.tables[table].entry(index);
-    match start(state.clone(), client, &path_params, body, entry) {
-        Ok((call, sse, keep_alive_secs)) => Begun::Call {
-            call,
-            sse,
-            keep_alive_secs,
-        },
-        Err(rejection) => Begun::Answered(rejection.into_response(entry)),
-    }
+    start(
+        state.clone(),
+        client,
+        &path_params,
+        body,
+        routes.tables[table].entry(index),
+    )
 }
 
 /// Make the call [`begin`] got to, the parameters bound: the routes go on
@@ -1307,25 +1332,39 @@ struct Origin {
 }
 
 /// The upstream call one request on a transcoded route makes, with whether a
-/// streamed answer goes out as SSE and its keep-alive; or why the request
-/// cannot be mapped onto the RPC.
+/// streamed answer goes out as SSE and its keep-alive; or the answer to a
+/// request that cannot be mapped onto the RPC.
 fn start<S: TranscodeState>(
     proxy_state: S,
     client: Client,
     path_params: &[(&str, Cow<'_, str>)],
     body: Bytes,
     entry: &RouteEntry,
-) -> Result<(Call<S::Upstream>, bool, u64), Unmappable> {
+) -> Begun<S::Upstream> {
     let keep_alive_secs = proxy_state.sse_keep_alive_secs();
     let Client {
         headers,
         origin,
         line,
     } = client;
+    // A request the proxy resolved carries the client-address headers its
+    // forwarding policy wrote; one routed here without that resolution
+    // carries only what its client asserted, which is never forwarded.
+    let forwarded = match proxy_state.forwarded_header_names() {
+        Some(names) => metadata::Forwarded::Named(names),
+        None => metadata::Forwarded::Listed(proxy_state.forwarded_headers()),
+    };
+    let request_metadata =
+        match metadata::forwarded_metadata(&headers, forwarded, origin.address.is_some()) {
+            Ok(request_metadata) => request_metadata,
+            Err(refused) => {
+                return Begun::Answered(refused_header(entry, &line, &headers, &origin, refused))
+            }
+        };
     // The query is read where it was received, before the request line is
     // handed on.
     let prepared = prepare(
-        proxy_state,
+        request_metadata,
         &headers,
         origin,
         path_params,
@@ -1333,17 +1372,65 @@ fn start<S: TranscodeState>(
         body,
         entry,
     )
-    .and_then(|mut call| {
+    .and_then(|(mut request, deadline)| {
         // Next to the extensions `prepare` sets, for an upstream in process.
-        call.request.extensions_mut().insert(line.received(entry)?);
-        Ok(call)
+        request.extensions_mut().insert(line.received(entry)?);
+        Ok((request, deadline))
     });
-    let call = prepared?;
-    Ok((
-        call,
-        entry.streaming && wants_sse(&headers),
+    let (request, deadline) = match prepared {
+        Ok(prepared) => prepared,
+        Err(rejection) => return Begun::Answered(rejection.into_response(entry)),
+    };
+    Begun::Call {
+        call: Call {
+            upstream: proxy_state.into_upstream(),
+            request,
+            deadline,
+        },
+        sse: entry.streaming && wants_sse(&headers),
         keep_alive_secs,
-    ))
+    }
+}
+
+/// The answer to a request whose forwarded header `refused` names carries a
+/// value gRPC metadata cannot carry: the embedder's, when its hook gives one,
+/// else `INVALID_ARGUMENT` naming the header. Either way the upstream is not
+/// called.
+fn refused_header(
+    entry: &RouteEntry,
+    line: &RequestLine,
+    headers: &HeaderMap,
+    origin: &Origin,
+    refused: metadata::InvalidForwardedHeader,
+) -> Response {
+    if let Some(Refusal(hook)) = &entry.refusal {
+        // A request routed here without the proxy's resolution gets what
+        // resolution with no trusted proxy gives: the connection's peer.
+        let unresolved;
+        let client = match &origin.address {
+            Some(address) => address,
+            None => {
+                unresolved = ClientAddress::from_peer(
+                    origin
+                        .connection
+                        .as_ref()
+                        .and_then(ConnectionInfo::remote_addr),
+                );
+                &unresolved
+            }
+        };
+        let request = RequestParts::new(
+            &line.method,
+            line.uri.path(),
+            line.uri.query(),
+            headers,
+            client,
+        );
+        if let Some(answer) = hook.respond(&request, &refused.header) {
+            return crate::embed::route_response(answer);
+        }
+    }
+    Unmappable(refused.to_string()).into_response(entry)
 }
 
 /// Why a request ends before the upstream is called: it cannot be mapped onto
@@ -1402,29 +1489,22 @@ impl<U: Upstream> Call<U> {
     }
 }
 
-/// Map the request onto the RPC's input message.
-fn prepare<S: TranscodeState>(
-    proxy_state: S,
+/// Map the request onto the RPC's input message, which goes out with
+/// `request_metadata`: the request to send, and how long the upstream may
+/// take to answer it.
+fn prepare(
+    request_metadata: MetadataMap,
     headers: &HeaderMap,
     origin: Origin,
     path_params: &[(&str, Cow<'_, str>)],
     raw_query: Option<&str>,
     body: Bytes,
     entry: &RouteEntry,
-) -> Result<Call<S::Upstream>, Unmappable> {
+) -> Result<(tonic::Request<DynamicMessage>, Duration), Unmappable> {
     let Origin {
         connection,
         address,
     } = origin;
-    // A request the proxy resolved carries the client-address headers its
-    // forwarding policy wrote; one routed here without that resolution
-    // carries only what its client asserted, which is never forwarded.
-    let forwarded = match proxy_state.forwarded_header_names() {
-        Some(names) => metadata::Forwarded::Named(names),
-        None => metadata::Forwarded::Listed(proxy_state.forwarded_headers()),
-    };
-    let request_metadata = metadata::forwarded_metadata(headers, forwarded, address.is_some())
-        .map_err(|e| Unmappable(e.to_string()))?;
     let message =
         decode_request(entry, headers, path_params, raw_query, body).map_err(Unmappable)?;
     let mut request = tonic::Request::new(message);
@@ -1444,12 +1524,7 @@ fn prepare<S: TranscodeState>(
     // `grpc-timeout` to the whole call.
     let deadline = metadata::apply_request_deadline(&mut request, headers)
         .map_or(UPSTREAM_DEADLINE, |client| client.min(UPSTREAM_DEADLINE));
-
-    Ok(Call {
-        upstream: proxy_state.into_upstream(),
-        request,
-        deadline,
-    })
+    Ok((request, deadline))
 }
 
 /// A successful unary answer with its initial metadata and trailers kept
@@ -1926,6 +2001,7 @@ fn extract_routes(pool: &DescriptorPool, selection: &RpcSelection) -> Vec<RouteE
                     ndjson_envelope: false,
                     response_has_required,
                     denied_headers: Arc::default(),
+                    refusal: None,
                 });
             }
         }

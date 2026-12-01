@@ -522,6 +522,19 @@ impl ProxyServer {
         self
     }
 
+    /// Let `refusal` answer a transcoded request refused because a header in
+    /// `forwarded_headers` carries a value gRPC metadata cannot carry, in the
+    /// format of the route's own protocol; see
+    /// [`hooks::ForwardedHeaderRefusal`]. The request still never reaches the
+    /// upstream.
+    pub fn with_forwarded_header_refusal(
+        mut self,
+        refusal: Arc<dyn hooks::ForwardedHeaderRefusal>,
+    ) -> Self {
+        self.transcode = self.transcode.with_forwarded_header_refusal(refusal);
+        self
+    }
+
     /// Load descriptor pool from configured sources.
     ///
     /// Multiple descriptor files are merged into a single pool,

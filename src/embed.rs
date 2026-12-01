@@ -21,7 +21,9 @@ use axum::{Json, Router};
 
 use crate::client_address::ClientAddress;
 use crate::guard::{http_to_grpc_code, mark_rejection};
-use crate::hooks::{AuthDecider, Decision, ExtraRoute, OidcBackend, RequestParts, RouteRequest};
+use crate::hooks::{
+    AuthDecider, Decision, ExtraRoute, OidcBackend, RequestParts, RouteRequest, RouteResponse,
+};
 
 /// Cap on the body an extra-route handler will buffer (16 MiB). Extra routes are
 /// a stateless escape hatch, not a bulk-upload path; a bounded buffer keeps a
@@ -268,10 +270,7 @@ where
                         client,
                     })
                     .await;
-                let mut response = Response::new(Body::from(resp.body));
-                *response.status_mut() = resp.status;
-                *response.headers_mut() = resp.headers;
-                response
+                route_response(resp)
             }
         });
         match by_path.remove(&route.path) {
@@ -289,6 +288,14 @@ where
         router = router.route(&path, method_router);
     }
     router
+}
+
+/// A hook's [`RouteResponse`], sent as the hook gave it.
+pub(crate) fn route_response(resp: RouteResponse) -> Response {
+    let mut response = Response::new(Body::from(resp.body));
+    *response.status_mut() = resp.status;
+    *response.headers_mut() = resp.headers;
+    response
 }
 
 /// Remove any incoming copies of the soon-to-be-injected header names, then

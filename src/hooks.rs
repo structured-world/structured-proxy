@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use http::{HeaderMap, Method, StatusCode};
+use http::{HeaderMap, HeaderName, Method, StatusCode};
 
 use crate::client_address::ClientAddress;
 
@@ -187,6 +187,61 @@ pub trait CorsOrigins: Send + Sync {
     fn admits(&self, origin: &str) -> bool;
 }
 
+/// The answer to a transcoded request refused because a header in
+/// `forwarded_headers` carries a value gRPC metadata cannot carry (empty, or
+/// outside visible ASCII; not base64 under a `-bin` name), for a route whose
+/// protocol has an error format of its own.
+///
+/// The request is refused before the upstream is called, whatever the hook
+/// answers: forwarding the value altered, or dropping it, would change what
+/// the upstream sees. The hook only chooses the response. Returning `None`
+/// keeps the proxy's own `INVALID_ARGUMENT` (400) body naming the header.
+///
+/// Called inline on the refused request alone, so it answers from what the
+/// embedder already holds, never by I/O.
+///
+/// # Examples
+///
+/// ```
+/// use http::{header::CONTENT_TYPE, HeaderName, HeaderValue, StatusCode};
+/// use structured_proxy::hooks::{ForwardedHeaderRefusal, RequestParts, RouteResponse};
+///
+/// /// A token endpoint answers a malformed DPoP proof as RFC 9449 §5 asks.
+/// struct TokenEndpoint;
+///
+/// impl ForwardedHeaderRefusal for TokenEndpoint {
+///     fn respond(&self, request: &RequestParts<'_>, header: &HeaderName) -> Option<RouteResponse> {
+///         if request.path != "/oauth2/token" || header != "dpop" {
+///             return None;
+///         }
+///         let mut response =
+///             RouteResponse::new(StatusCode::BAD_REQUEST, r#"{"error":"invalid_dpop_proof"}"#);
+///         response
+///             .headers
+///             .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+///         Some(response)
+///     }
+/// }
+///
+/// # use structured_proxy::ClientAddress;
+/// let (headers, client) = (http::HeaderMap::new(), ClientAddress::from_peer(None));
+/// let token = RequestParts::new(&http::Method::POST, "/oauth2/token", None, &headers, &client);
+/// let dpop = HeaderName::from_static("dpop");
+/// assert_eq!(TokenEndpoint.respond(&token, &dpop).unwrap().status, StatusCode::BAD_REQUEST);
+/// let other = RequestParts::new(&http::Method::GET, "/v1/things", None, &headers, &client);
+/// assert!(TokenEndpoint.respond(&other, &dpop).is_none());
+/// ```
+pub trait ForwardedHeaderRefusal: Send + Sync {
+    /// The response to `request`, refused for the value of `header`, or
+    /// `None` for the proxy's own answer.
+    ///
+    /// `request` is the request as received: its method, path and query
+    /// before a router the proxy is nested in strips its prefix, its headers,
+    /// and the client address the proxy resolved. The response goes out as
+    /// given: status, headers (`Content-Type` included) and body.
+    fn respond(&self, request: &RequestParts<'_>, header: &HeaderName) -> Option<RouteResponse>;
+}
+
 /// A static JSON document served at a fixed path (an OIDC metadata document or a
 /// JWKS document).
 #[derive(Debug, Clone)]
@@ -277,7 +332,8 @@ impl RouteRequest {
     }
 }
 
-/// Response produced by an [`ExtraRouteHandler`].
+/// Response produced by an [`ExtraRouteHandler`] or a
+/// [`ForwardedHeaderRefusal`].
 #[non_exhaustive]
 pub struct RouteResponse {
     /// HTTP status.
