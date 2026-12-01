@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [9.0.0](https://github.com/structured-world/structured-proxy/compare/v8.2.0...v9.0.0) - 2026-12-01
+
+### Added
+
+- *(hooks)* let the embedder answer a refused forwarded header ([#178](https://github.com/structured-world/structured-proxy/pull/178))
+
+### Other
+
+- *(deps)* bump taiki-e/install-action from 2.90.3 to 2.90.8 ([#175](https://github.com/structured-world/structured-proxy/pull/175))
+
 ## [8.2.0](https://github.com/structured-world/structured-proxy/compare/v8.1.7...v8.2.0) - 2026-11-22
 
 ### Added
