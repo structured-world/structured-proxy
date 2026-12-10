@@ -40,6 +40,13 @@ async fn serve(
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
     let key = PrivateKeyDer::from_pem_slice(key.as_bytes()).unwrap();
+    // rustls deprecates its ring provider for lacking post-quantum key exchange,
+    // which this test server does not need: it only signs with RSA, which the
+    // pure-Rust provider cannot, and ring does without pulling aws-lc into tests.
+    #[expect(
+        deprecated,
+        reason = "ring only serves the RSA side of the test server"
+    )]
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
