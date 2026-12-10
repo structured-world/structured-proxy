@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [9.0.1](https://github.com/structured-world/structured-proxy/compare/v9.0.0...v9.0.1) - 2026-12-10
+
+### Other
+
+- *(deps)* take every dependency's latest release ([#184](https://github.com/structured-world/structured-proxy/pull/184))
+- *(deps)* bump taiki-e/install-action from 2.90.8 to 2.90.11 ([#179](https://github.com/structured-world/structured-proxy/pull/179))
+
 ## [9.0.0](https://github.com/structured-world/structured-proxy/compare/v8.2.0...v9.0.0) - 2026-12-01
 
 ### Added
