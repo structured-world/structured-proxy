@@ -162,6 +162,9 @@ struct RouteEntry {
     denied_headers: Arc<[HeaderName]>,
     /// The embedder's answer to a request refused for a forwarded header.
     refusal: Option<Refusal>,
+    /// Refuse a non-empty body that is not JSON: set on a route whose body
+    /// maps to a message when [`TranscodeOptions::with_json_bodies_only`] is.
+    json_body_only: bool,
 }
 
 /// The embedder's [`ForwardedHeaderRefusal`], shared by every route.
@@ -210,6 +213,7 @@ pub struct TranscodeOptions {
     pub(crate) denied_response_headers: Arc<[HeaderName]>,
     pub(crate) selection: RpcSelection,
     pub(crate) refusal: Option<Refusal>,
+    pub(crate) json_bodies_only: bool,
 }
 
 impl TranscodeOptions {
@@ -261,6 +265,23 @@ impl TranscodeOptions {
         refusal: Arc<dyn ForwardedHeaderRefusal>,
     ) -> Self {
         self.refusal = Some(Refusal(refusal));
+        self
+    }
+
+    /// Take only a JSON body (`application/json` or a `+json` type, with any
+    /// parameters) on a route whose body maps to a message: any other
+    /// non-empty body, `text/plain`, `application/x-www-form-urlencoded` and
+    /// `multipart/form-data` among them, or one without a `Content-Type`, is
+    /// answered `415 Unsupported Media Type` in the usual error body, and the
+    /// upstream is not called. Those three are the bodies a cross-site HTML
+    /// form sends without a CORS preflight, so a route authenticated by a
+    /// cookie needs this to refuse a forged form. A route whose body is a raw
+    /// `google.api.HttpBody` keeps receiving any body with its
+    /// `Content-Type`; a route without a body mapping is unaffected. Off by
+    /// default, when a form body binds field by field and any other is read
+    /// as JSON.
+    pub fn with_json_bodies_only(mut self, enabled: bool) -> Self {
+        self.json_bodies_only = enabled;
         self
     }
 }
@@ -669,6 +690,13 @@ fn path_tables(
         binding.entry.ndjson_envelope = options.ndjson_envelope;
         binding.entry.denied_headers = options.denied_response_headers.clone();
         binding.entry.refusal = options.refusal.clone();
+        binding.entry.json_body_only = options.json_bodies_only
+            && !matches!(
+                binding.entry.request_body,
+                RequestBody::Parsed(request::BodyMapping::None)
+                    | RequestBody::RawRoot
+                    | RequestBody::RawField { .. }
+            );
         match by_shape.get(&binding.mount.shape) {
             Some(&index) => tables[index].add(binding.mount, binding.entry),
             None => {
@@ -1347,6 +1375,14 @@ fn start<S: TranscodeState>(
         origin,
         line,
     } = client;
+    // An empty body is `{}` whatever its media type, so only a body is
+    // checked.
+    if entry.json_body_only
+        && !body.is_empty()
+        && !body::content_type(&headers).is_some_and(body::is_json)
+    {
+        return Begun::Answered(unsupported_media_type(entry));
+    }
     // A request the proxy resolved carries the client-address headers its
     // forwarding policy wrote; one routed here without that resolution
     // carries only what its client asserted, which is never forwarded.
@@ -1431,6 +1467,19 @@ fn refused_header(
         }
     }
     Unmappable(refused.to_string()).into_response(entry)
+}
+
+/// The answer to a body that is not JSON on a route that takes only JSON:
+/// `415 Unsupported Media Type` (RFC 9110 §15.5.16), with the error body of an
+/// `INVALID_ARGUMENT`, as no gRPC code names a media type.
+fn unsupported_media_type(entry: &RouteEntry) -> Response {
+    let status = tonic::Status::invalid_argument(
+        "the request body must be JSON (application/json or an application/*+json type)",
+    );
+    let mut response =
+        error::status_to_response_with_details(&status, entry.error_details.as_deref());
+    *response.status_mut() = StatusCode::UNSUPPORTED_MEDIA_TYPE;
+    response
 }
 
 /// Why a request ends before the upstream is called: it cannot be mapped onto
@@ -2002,6 +2051,7 @@ fn extract_routes(pool: &DescriptorPool, selection: &RpcSelection) -> Vec<RouteE
                     response_has_required,
                     denied_headers: Arc::default(),
                     refusal: None,
+                    json_body_only: false,
                 });
             }
         }
