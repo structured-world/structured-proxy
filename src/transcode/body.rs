@@ -27,15 +27,31 @@ pub(crate) fn is_json(media_type: &str) -> bool {
     if subtype.eq_ignore_ascii_case("json") {
         return true;
     }
-    // A suffix needs a subtype name before it (RFC 6838 §4.2: a name starts
-    // with a letter or digit).
+    // The whole subtype is one restricted name, so the suffix needs a name
+    // before it: `+json` alone does not start with a letter or digit.
     let Some(split) = subtype.len().checked_sub(5) else {
         return false;
     };
-    split > 0
-        && subtype.is_char_boundary(split)
-        && subtype[split..].eq_ignore_ascii_case("+json")
-        && subtype.as_bytes()[0].is_ascii_alphanumeric()
+    is_restricted_name(subtype) && subtype[split..].eq_ignore_ascii_case("+json")
+}
+
+/// A `restricted-name` of RFC 6838 §4.2: 1 to 127 letters, digits and
+/// `!#$&-^_.+`, starting with a letter or digit. Anything else (a space, a
+/// second `/`, a `tspecial`) makes the media type malformed.
+fn is_restricted_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let Some(first) = bytes.first() else {
+        return false;
+    };
+    bytes.len() <= 127
+        && first.is_ascii_alphanumeric()
+        && bytes.iter().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'!' | b'#' | b'$' | b'&' | b'-' | b'^' | b'_' | b'.' | b'+'
+                )
+        })
 }
 
 #[cfg(test)]
