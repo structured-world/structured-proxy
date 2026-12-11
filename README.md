@@ -178,6 +178,9 @@ grpc_web:
 # by default. A name the descriptors do not hold stops the proxy at startup.
 transcode:
   only: ["my.package.v1.MyService", "my.package.v1.Admin/GetStatus"]
+  # Take only JSON bodies on routes that bind a message (see "Request
+  # mapping"). Default: false.
+  json_bodies_only: false
 
 # Optional: path aliases (rewrite before routing)
 aliases:
@@ -384,6 +387,22 @@ body, as the route's `google.api.http` rule says:
 
 A value that is not valid for its field, or two members of one `oneof`, is
 answered with `INVALID_ARGUMENT` (400) before the upstream is called.
+
+A body is read as a form when its `Content-Type` is
+`application/x-www-form-urlencoded`, and as JSON otherwise. Browsers send
+`text/plain`, `application/x-www-form-urlencoded` and `multipart/form-data`
+cross-site without a CORS preflight, so a site of an attacker can submit a
+form that one of these routes accepts with the user's cookies. When browsers
+call the transcoded routes with cookies, set `transcode.json_bodies_only: true`
+(or `ProxyServer::with_json_bodies_only(true)`): a route whose body maps to a
+message then takes only `application/json` and `application/*+json` bodies.
+A request naming any other media type is answered with
+`415 Unsupported Media Type` in the usual error body even when its body is
+empty (a form with no fields sends exactly that), and so is a body without a
+`Content-Type`; the upstream is not called. A request with neither a body nor
+a `Content-Type` is still `{}`. A route whose body is a raw `google.api.HttpBody`
+still receives any body with its `Content-Type`, and a route without a body is
+unaffected.
 
 A variable bound to a multi-segment template (`{name=shelves/*/books/*}`,
 AIP-127) takes only a value of that shape: its literals, one segment per `*`,

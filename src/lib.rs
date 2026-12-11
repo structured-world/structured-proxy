@@ -285,6 +285,14 @@ impl ProxyServer {
         self
     }
 
+    /// Take only a JSON body on a transcoded route whose body maps to a
+    /// message (`transcode.json_bodies_only`); see
+    /// [`transcode::TranscodeOptions::with_json_bodies_only`].
+    pub fn with_json_bodies_only(mut self, enabled: bool) -> Self {
+        self.config.transcode.json_bodies_only = enabled;
+        self
+    }
+
     /// Path aliases rewritten before routing (`aliases:`).
     pub fn with_aliases(mut self, aliases: impl IntoIterator<Item = config::AliasConfig>) -> Self {
         self.config.aliases = aliases.into_iter().collect();
@@ -912,7 +920,11 @@ impl ProxyServer {
         let (transcode_routes, choices) = transcode::routes_and_choices(
             &pool,
             &self.config.aliases,
-            &self.transcode.clone().with_selection(selection.clone()),
+            &self
+                .transcode
+                .clone()
+                .with_selection(selection.clone())
+                .with_json_bodies_only(self.config.transcode.json_bodies_only),
         );
 
         // JWT auth, if configured (auth.mode == "jwt").

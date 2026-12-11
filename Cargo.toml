@@ -1,7 +1,7 @@
 [package]
 name = "structured-proxy"
 description = "Universal gRPC→REST transcoding proxy — config-driven, works with any gRPC service"
-version = "9.0.0"
+version = "9.0.1"
 edition = "2021"
 # The oldest toolchain the crate builds on: the `msrv` CI job pins it, so
 # raising it is a deliberate change.
@@ -9,7 +9,6 @@ rust-version = "1.99"
 authors = ["Dmitry Prudnikov <mail@polaz.com>"]
 license = "Apache-2.0"
 repository = "https://github.com/structured-world/structured-proxy"
-homepage = "https://github.com/structured-world/structured-proxy"
 documentation = "https://docs.rs/structured-proxy"
 readme = "README.md"
 keywords = ["grpc", "rest", "proxy", "transcoding", "protobuf"]
@@ -98,7 +97,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The config file and the sections an embedder hands over as YAML. Safe Rust;
 # deserialization only.
-serde-saphyr = { version = "2.1", default-features = false, features = ["deserialize"] }
+serde-saphyr = { version = "3", default-features = false, features = ["deserialize"] }
 # The key path (`runtime.worker_threads`) a config error names; already in the
 # tree through axum.
 serde_path_to_error = "0.1"
@@ -156,7 +155,7 @@ sha2 = "0.11"
 url = "2"
 getrandom = "0.4"
 # Envoy ext_authz `Authorization/Check` messages (External AuthZ).
-envoy-types = "0.7"
+envoy-types = "0.8"
 
 # The binary's command line and log output (the `cli` feature).
 clap = { version = "4", features = ["derive"], optional = true }
