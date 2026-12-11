@@ -9,7 +9,6 @@ rust-version = "1.99"
 authors = ["Dmitry Prudnikov <mail@polaz.com>"]
 license = "Apache-2.0"
 repository = "https://github.com/structured-world/structured-proxy"
-homepage = "https://github.com/structured-world/structured-proxy"
 documentation = "https://docs.rs/structured-proxy"
 readme = "README.md"
 keywords = ["grpc", "rest", "proxy", "transcoding", "protobuf"]
