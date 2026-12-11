@@ -269,17 +269,19 @@ impl TranscodeOptions {
     }
 
     /// Take only a JSON body (`application/json` or a `+json` type, with any
-    /// parameters) on a route whose body maps to a message: any other
-    /// non-empty body, `text/plain`, `application/x-www-form-urlencoded` and
-    /// `multipart/form-data` among them, or one without a `Content-Type`, is
-    /// answered `415 Unsupported Media Type` in the usual error body, and the
-    /// upstream is not called. Those three are the bodies a cross-site HTML
-    /// form sends without a CORS preflight, so a route authenticated by a
-    /// cookie needs this to refuse a forged form. A route whose body is a raw
-    /// `google.api.HttpBody` keeps receiving any body with its
-    /// `Content-Type`; a route without a body mapping is unaffected. Off by
-    /// default, when a form body binds field by field and any other is read
-    /// as JSON.
+    /// parameters) on a route whose body maps to a message. A request naming
+    /// any other media type, `text/plain`, `application/x-www-form-urlencoded`
+    /// and `multipart/form-data` among them, is answered `415 Unsupported
+    /// Media Type` in the usual error body even when its body is empty, and
+    /// so is a non-empty body without a `Content-Type`; the upstream is not
+    /// called. A request with neither a body nor a `Content-Type` is still
+    /// `{}`. Those three types are what a cross-site HTML form sends without a
+    /// CORS preflight (with no fields, an empty body), so a route
+    /// authenticated by a cookie needs this to refuse a forged form. A route
+    /// whose body is a raw `google.api.HttpBody` keeps receiving any body with
+    /// its `Content-Type`; a route without a body mapping is unaffected. Off
+    /// by default, when a form body binds field by field and any other is
+    /// read as JSON.
     pub fn with_json_bodies_only(mut self, enabled: bool) -> Self {
         self.json_bodies_only = enabled;
         self
@@ -1375,13 +1377,18 @@ fn start<S: TranscodeState>(
         origin,
         line,
     } = client;
-    // An empty body is `{}` whatever its media type, so only a body is
-    // checked.
-    if entry.json_body_only
-        && !body.is_empty()
-        && !body::content_type(&headers).is_some_and(body::is_json)
-    {
-        return Begun::Answered(unsupported_media_type(entry));
+    // A media type, once named, must be JSON even with no body: a cross-site
+    // form with no fields sends an empty body under its form type. Without a
+    // `Content-Type` only an empty body (`{}`) passes. A value that is not
+    // text names no JSON type.
+    if entry.json_body_only {
+        let json = match headers.get(CONTENT_TYPE) {
+            None => body.is_empty(),
+            Some(_) => body::content_type(&headers).is_some_and(body::is_json),
+        };
+        if !json {
+            return Begun::Answered(unsupported_media_type(entry));
+        }
     }
     // A request the proxy resolved carries the client-address headers its
     // forwarding policy wrote; one routed here without that resolution

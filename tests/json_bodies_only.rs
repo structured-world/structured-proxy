@@ -1,8 +1,8 @@
 //! `transcode.json_bodies_only`: a route whose body maps to a message takes
-//! only a JSON body, so the bodies a cross-site HTML form can send without a
-//! CORS preflight (`text/plain`, `application/x-www-form-urlencoded`,
-//! `multipart/form-data`) never reach the upstream. Raw `google.api.HttpBody`
-//! routes keep every body and its `Content-Type`.
+//! only a JSON body, so what a cross-site HTML form can send without a CORS
+//! preflight (`text/plain`, `application/x-www-form-urlencoded`,
+//! `multipart/form-data`, with fields or without) never reaches the upstream.
+//! Raw `google.api.HttpBody` routes keep every body and its `Content-Type`.
 //!
 //! The upstream answers with the request it received and counts its calls,
 //! so each test sees both what reached it and whether anything did. Every
@@ -250,13 +250,31 @@ async fn a_type_that_only_resembles_json_is_refused() {
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
-async fn a_request_without_a_body_is_not_refused_for_its_media_type() {
-    // The rule is about the body: an empty one is `{}` whatever its media
-    // type, and a route that reads no body ignores both.
+async fn an_empty_form_to_a_message_route_is_refused_before_the_upstream() {
+    // A cross-site form with no fields sends an empty body under its form
+    // type: on a method taking `google.protobuf.Empty` that is the whole
+    // attack, so an explicit non-JSON type is refused with no body too.
     let (app, calls) = proxy(UPSTREAM, JSON_ONLY).await;
-    let (status, text) = post(&app, "/v1/items", Some("text/plain"), "").await;
-    assert_eq!(status, StatusCode::OK, "{text}");
-    assert_eq!(json(&text), json!({"name": ""}));
+    for content_type in [
+        "application/x-www-form-urlencoded",
+        "text/plain",
+        "multipart/form-data; boundary=x",
+    ] {
+        let (status, text) = post(&app, "/v1/items", Some(content_type), "").await;
+        assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{content_type}: {text}");
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+async fn a_request_with_no_body_and_no_type_or_a_json_type_is_empty() {
+    // No body and no media type is `{}`, as is an empty body under a JSON
+    // type; a route that reads no body ignores both body and type.
+    let (app, calls) = proxy(UPSTREAM, JSON_ONLY).await;
+    for content_type in [None, Some("application/json"), Some("application/problem+json")] {
+        let (status, text) = post(&app, "/v1/items", content_type, "").await;
+        assert_eq!(status, StatusCode::OK, "{content_type:?}: {text}");
+        assert_eq!(json(&text), json!({"name": ""}), "{content_type:?}");
+    }
     let request = http::Request::get("/v1/items/c")
         .header("content-type", "text/plain")
         .body(Body::from("ignored"))
@@ -264,7 +282,7 @@ async fn a_request_without_a_body_is_not_refused_for_its_media_type() {
     let (status, text) = common::send(&app, request).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     assert_eq!(json(&text)["name"], "c");
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
 }
 
 async fn an_http_body_route_keeps_any_body_and_its_content_type() {
@@ -281,6 +299,15 @@ async fn an_http_body_route_keeps_any_body_and_its_content_type() {
     assert_eq!(resp.headers()["content-type"], content_type);
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     assert_eq!(&bytes[..], b"grant_type=client_credentials");
+    // An empty form is the method's to read as well.
+    let (status, text) = post(
+        &app,
+        "/v1/uploads",
+        Some("application/x-www-form-urlencoded"),
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
 
     // `body: "file"` naming an HttpBody field is a raw body too.
     let (status, text) =

@@ -395,11 +395,14 @@ cross-site without a CORS preflight, so a site of an attacker can submit a
 form that one of these routes accepts with the user's cookies. When browsers
 call the transcoded routes with cookies, set `transcode.json_bodies_only: true`
 (or `ProxyServer::with_json_bodies_only(true)`): a route whose body maps to a
-message then takes only `application/json` and `application/*+json` bodies,
-and answers any other non-empty body, or one without a `Content-Type`, with
-`415 Unsupported Media Type` in the usual error body, before the upstream is
-called. A route whose body is a raw `google.api.HttpBody` still receives any
-body with its `Content-Type`, and a route without a body is unaffected.
+message then takes only `application/json` and `application/*+json` bodies.
+A request naming any other media type is answered with
+`415 Unsupported Media Type` in the usual error body even when its body is
+empty (a form with no fields sends exactly that), and so is a body without a
+`Content-Type`; the upstream is not called. A request with neither a body nor
+a `Content-Type` is still `{}`. A route whose body is a raw `google.api.HttpBody`
+still receives any body with its `Content-Type`, and a route without a body is
+unaffected.
 
 A variable bound to a multi-segment template (`{name=shelves/*/books/*}`,
 AIP-127) takes only a value of that shape: its literals, one segment per `*`,

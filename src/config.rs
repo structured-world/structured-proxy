@@ -310,10 +310,11 @@ pub struct TranscodeConfig {
     /// not hold stops the proxy at startup.
     #[serde(default)]
     pub only: Vec<String>,
-    /// Take only a JSON body on a route whose body maps to a message: any
-    /// other non-empty body (a form, `text/plain`, multipart, none named) is
-    /// answered `415` before the upstream is called. Raw `google.api.HttpBody`
-    /// routes keep any body. Turn it on when browsers call the transcoded
+    /// Take only a JSON body on a route whose body maps to a message: a
+    /// request naming another media type (a form, `text/plain`, multipart),
+    /// even with an empty body, or a body with no media type, is answered
+    /// `415` before the upstream is called. Raw `google.api.HttpBody` routes
+    /// keep any body. Turn it on when browsers call the transcoded
     /// routes with cookies: it refuses the bodies a forged cross-site form
     /// sends. See
     /// [`TranscodeOptions::with_json_bodies_only`](crate::transcode::TranscodeOptions::with_json_bodies_only).
