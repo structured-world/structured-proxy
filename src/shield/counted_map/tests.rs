@@ -39,12 +39,19 @@ fn len_follows_inserts_and_removals() {
     assert_eq!(seen, [("b".to_string(), 11), ("d".to_string(), 3)]);
 }
 
-/// Concurrent inserts and removals of overlapping keys leave the count equal
-/// to the entries actually stored.
+/// Concurrent inserts, removals and sweeps (`retain`, which subtracts what it
+/// removed only after its pass) of overlapping keys leave the count equal to
+/// the entries actually stored.
 #[test]
 fn len_is_exact_under_contention() {
     let map: CountedMap<u32, u32> = CountedMap::new();
     std::thread::scope(|s| {
+        let sweeper = &map;
+        s.spawn(move || {
+            for round in 0..200u32 {
+                sweeper.retain(|key, _| (key + round) % 5 != 0);
+            }
+        });
         for t in 0..4u32 {
             let map = &map;
             s.spawn(move || {
