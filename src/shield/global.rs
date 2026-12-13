@@ -16,8 +16,9 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use dashmap::mapref::entry::Entry;
+use scc::hash_map::OccupiedEntry;
 
+use super::counted_map::{CountedMap, MapEntry};
 use super::window;
 
 /// Redis key namespace for a rate-limit key at a given epoch.
@@ -131,7 +132,7 @@ pub struct GlobalCounters {
     client: redis::Client,
     conn: tokio::sync::OnceCell<redis::aio::ConnectionManager>,
     interval: Duration,
-    states: dashmap::DashMap<String, KeyState>,
+    states: CountedMap<String, KeyState>,
 }
 
 impl GlobalCounters {
@@ -146,7 +147,7 @@ impl GlobalCounters {
             client,
             conn: tokio::sync::OnceCell::new(),
             interval: interval.max(Duration::from_millis(50)),
-            states: dashmap::DashMap::new(),
+            states: CountedMap::new(),
         }))
     }
 
@@ -204,7 +205,7 @@ impl GlobalCounters {
         &self,
         key: &str,
         window: Duration,
-    ) -> Option<dashmap::mapref::one::RefMut<'_, String, KeyState>> {
+    ) -> Option<OccupiedEntry<'_, String, KeyState>> {
         let now = unix_now();
         let window_secs = window.as_secs().max(1);
         let ep = window::epoch(now, window);
@@ -213,9 +214,9 @@ impl GlobalCounters {
         // guard, not an exact limit, so a few entries of overshoot are harmless.
         let over_cap = self.states.len() >= MAX_KEYS;
         let mut state = match self.states.entry(key.to_string()) {
-            Entry::Occupied(o) => o.into_ref(),
-            Entry::Vacant(_) if over_cap => return None,
-            Entry::Vacant(v) => v.insert(KeyState::new(ep, window_secs)),
+            MapEntry::Occupied(o) => o,
+            MapEntry::Vacant(_) if over_cap => return None,
+            MapEntry::Vacant(v) => v.insert(KeyState::new(ep, window_secs)),
         };
         if state.window_secs != window_secs {
             // A window change is a different accounting unit, so the entry resets.
@@ -327,10 +328,11 @@ impl GlobalCounters {
     /// accumulated in (`push_epoch`); the estimate reads the current epoch
     /// (`read_epoch`).
     fn claim_plans(&self, now: Duration) -> Vec<PushPlan> {
-        let keys: Vec<String> = self.states.iter().map(|e| e.key().clone()).collect();
+        let mut keys: Vec<String> = Vec::with_capacity(self.states.len());
+        self.states.for_each(|key, _| keys.push(key.clone()));
         let mut plans: Vec<PushPlan> = Vec::new();
         for key in keys {
-            if let Some(mut s) = self.states.get_mut(&key) {
+            if let Some(mut s) = self.states.get(&key) {
                 // Skip a key that is idle (untouched since the last tick) and has
                 // nothing pending: its estimate isn't being read, so refreshing it
                 // is wasted store load. Always clear the flag so the next tick sees
@@ -378,7 +380,7 @@ impl GlobalCounters {
             if p.is_carryover {
                 continue;
             }
-            if let Some(mut s) = self.states.get_mut(&p.key) {
+            if let Some(mut s) = self.states.get(&p.key) {
                 // A request may have reset the key to a new window, or rolled it
                 // to a newer epoch, while the read was in flight. The estimate we
                 // computed is for the plan's (window, epoch); applying it would
@@ -509,7 +511,7 @@ mod tests {
         let ep = window::epoch(now, W);
         let mut state = KeyState::new(ep, W.as_secs());
         state.remote_estimate = 2;
-        g.states.insert("k".to_string(), state);
+        g.states.upsert("k".to_string(), state);
         // Budget 3, remote 2 → one local admit fits, the next is over budget.
         assert!(g.fleet_remaining("k", 3, W) > 0);
         g.record("k", W);
@@ -587,7 +589,7 @@ mod tests {
         let key = "k";
         // The key currently lives on a 120s window with a fresh remote estimate.
         g.record(key, Duration::from_secs(120));
-        g.states.get_mut(key).unwrap().remote_estimate = 5;
+        g.states.get(key).unwrap().remote_estimate = 5;
 
         // A reconcile plan captured earlier for the OLD 60s window resumes after
         // its read. Its estimate must not clobber the freshly-reset state.
@@ -686,7 +688,7 @@ mod tests {
         let mut st = KeyState::new(cur, win.as_secs());
         st.carryover = 3;
         st.carryover_epoch = cur - 1;
-        g.states.insert(key.clone(), st);
+        g.states.upsert(key.clone(), st);
 
         g.reconcile().await;
 
@@ -730,7 +732,7 @@ mod tests {
         let cur = window::epoch(unix_now(), win);
         let mut st = KeyState::new(cur, win.as_secs());
         st.remote_estimate = 99;
-        g.states.insert(key.clone(), st);
+        g.states.upsert(key.clone(), st);
 
         g.reconcile().await;
 

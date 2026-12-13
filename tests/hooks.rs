@@ -385,6 +385,54 @@ metrics:
     assert_eq!(default_health.status(), StatusCode::NOT_FOUND);
 }
 
+/// The metrics endpoint renders what an embedder registered in the process-wide
+/// default registry in the Prometheus text format; an encoder that lost the
+/// metric or its value would still answer 200.
+#[tokio::test]
+async fn metrics_endpoint_renders_the_default_registry() {
+    let counter = prometheus::IntCounter::new(
+        "hooks_test_embedder_requests_total",
+        "Requests counted by an embedder",
+    )
+    .unwrap();
+    prometheus::register(Box::new(counter.clone())).unwrap();
+    counter.inc_by(3);
+
+    let config = ProxyConfig::from_yaml_str(
+        r#"
+upstream:
+  default: "http://127.0.0.1:50051"
+"#,
+    )
+    .unwrap();
+    let app = ProxyServer::from_config(config).router().unwrap();
+    let resp = app
+        .oneshot(
+            axum::http::Request::get("/metrics")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()[http::header::CONTENT_TYPE],
+        "text/plain; version=0.0.4; charset=utf-8"
+    );
+    let body = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let text = std::str::from_utf8(&body).unwrap();
+    assert!(
+        text.contains("# TYPE hooks_test_embedder_requests_total counter\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\nhooks_test_embedder_requests_total 3\n"),
+        "{text}"
+    );
+}
+
 #[tokio::test]
 async fn health_and_metrics_can_be_disabled() {
     let config = ProxyConfig::from_yaml_str(

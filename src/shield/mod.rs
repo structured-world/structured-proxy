@@ -10,6 +10,7 @@
 //! matches its path. The rule's key selects *who* is limited (client IP, a
 //! header value, or a validated JWT claim) and its profile selects *how much*.
 
+mod counted_map;
 pub mod gcra;
 #[cfg(feature = "redis")]
 pub mod global;

@@ -11,10 +11,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dashmap::mapref::entry::Entry;
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::counted_map::{CountedMap, MapEntry};
 use super::gcra::{Gcra, Profile};
 use super::matcher::CompiledProfile;
 use crate::config::{JwtLimitConfig, LimitServiceConfig};
@@ -158,9 +158,9 @@ pub struct LimitService {
     client: reqwest::Client,
     /// Profiles for mapping a returned tier name to a compiled limit.
     profiles: HashMap<String, CompiledProfile>,
-    cache: dashmap::DashMap<String, Cached>,
+    cache: CountedMap<String, Cached>,
     /// Keys with a background fetch already in flight (dedupes refreshes).
-    inflight: dashmap::DashMap<String, ()>,
+    inflight: scc::HashSet<String>,
     /// Global cap on concurrent background fetches (in addition to per-key dedup).
     fetch_slots: Arc<tokio::sync::Semaphore>,
     base: Instant,
@@ -200,8 +200,8 @@ impl LimitService {
             evict_after: (ttl * 4).max(Duration::from_secs(300)),
             client,
             profiles,
-            cache: dashmap::DashMap::new(),
-            inflight: dashmap::DashMap::new(),
+            cache: CountedMap::new(),
+            inflight: scc::HashSet::new(),
             fetch_slots: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_FETCHES)),
             base: Instant::now(),
             last_sweep_ms: std::sync::atomic::AtomicU64::new(0),
@@ -237,14 +237,15 @@ impl LimitService {
         self.cache
             .retain(|_, c| c.last_access.elapsed() < evict_after);
         if self.cache.len() > MAX_CACHE_ENTRIES {
-            let mut ages: Vec<(String, Instant)> = self
-                .cache
-                .iter()
-                .map(|e| (e.key().clone(), e.value().last_access))
-                .collect();
+            let mut ages: Vec<(String, Instant)> = Vec::with_capacity(self.cache.len());
+            self.cache
+                .for_each(|key, c| ages.push((key.clone(), c.last_access)));
             // Oldest first; drop everything past the cap.
             ages.sort_by_key(|(_, t)| *t);
-            for (key, _) in ages.into_iter().take(self.cache.len() - MAX_CACHE_ENTRIES) {
+            // Saturates on purpose: entries removed concurrently since the check
+            // above can leave the cache within the cap, with nothing to drop.
+            let excess = ages.len().saturating_sub(MAX_CACHE_ENTRIES);
+            for (key, _) in ages.into_iter().take(excess) {
                 self.cache.remove(&key);
             }
         }
@@ -257,7 +258,7 @@ impl LimitService {
         self.maybe_sweep();
         // Bump last-access (even for a stale hit) so an actively-used key is kept
         // through an outage, then read the cached value.
-        let cached = self.cache.get_mut(key).map(|mut c| {
+        let cached = self.cache.get(key).map(|mut c| {
             c.last_access = Instant::now();
             *c
         });
@@ -286,32 +287,29 @@ impl LimitService {
     /// at the cap degrades those keys to the static profile (the same tolerance as
     /// a skipped refresh). An existing key is always updated.
     fn insert_capped(&self, key: String, cached: Cached) {
-        // Read len() before taking the entry: DashMap::len() read-locks every
-        // shard, and holding a shard write-lock (via entry) while doing so would
-        // deadlock. The cap is a soft memory guard, so the race is harmless.
+        // The count is read before the entry is locked, so concurrent inserts
+        // can overshoot the cap slightly. The cap is a soft memory guard, so the
+        // race is harmless.
         let over_cap = self.cache.len() >= MAX_CACHE_ENTRIES;
         match self.cache.entry(key) {
-            Entry::Occupied(mut o) => {
+            MapEntry::Occupied(mut o) => {
                 o.insert(cached);
             }
-            Entry::Vacant(_) if over_cap => {} // at capacity: drop the new entry
-            Entry::Vacant(v) => {
+            MapEntry::Vacant(_) if over_cap => {} // at capacity: drop the new entry
+            MapEntry::Vacant(v) => {
                 v.insert(cached);
             }
         }
     }
 
     fn trigger_refresh(self: &Arc<Self>, key: String) {
-        match self.inflight.entry(key.clone()) {
-            Entry::Occupied(_) => return,
-            Entry::Vacant(v) => {
-                v.insert(());
-            }
+        if self.inflight.insert_sync(key.clone()).is_err() {
+            return;
         }
         let permit = match self.fetch_slots.clone().try_acquire_owned() {
             Ok(p) => p,
             Err(_) => {
-                self.inflight.remove(&key);
+                self.inflight.remove_sync(&key);
                 return;
             }
         };
@@ -339,7 +337,7 @@ impl LimitService {
                     // (fail-static); negative-cache a brand-new key so a client
                     // rotating key values can't spawn unbounded fetch tasks.
                     let now = Instant::now();
-                    match this.cache.get_mut(&key) {
+                    match this.cache.get(&key) {
                         Some(mut c) => c.at = now,
                         None => {
                             this.insert_capped(
@@ -354,7 +352,7 @@ impl LimitService {
                     }
                 }
             }
-            this.inflight.remove(&key);
+            this.inflight.remove_sync(&key);
         });
     }
 
