@@ -16,7 +16,7 @@ use std::sync::Arc;
 // no-std: caller-provided monotonic clock
 use std::time::Instant;
 
-use dashmap::DashMap;
+use scc::HashMap;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -56,7 +56,7 @@ impl Entry {
 
 /// Verified claims by token, bounded in size and age.
 pub(crate) struct ClaimsCache {
-    entries: DashMap<TokenKey, Entry>,
+    entries: HashMap<TokenKey, Entry>,
     /// Slots taken: an insert reserves one before storing, so concurrent
     /// inserts can never take the map past `max_entries`.
     taken: AtomicUsize,
@@ -85,7 +85,7 @@ impl ClaimsCache {
             );
         }
         Ok(Some(Self {
-            entries: DashMap::new(),
+            entries: HashMap::new(),
             taken: AtomicUsize::new(0),
             max_entries: config.max_entries,
             max_ttl_secs: config.max_ttl_secs,
@@ -113,15 +113,15 @@ impl ClaimsCache {
 
     /// The claims cached for `key`, if the entry is still valid at `now`.
     pub(crate) fn get(&self, key: &TokenKey, now: Now) -> Option<Arc<Value>> {
-        {
-            let entry = self.entries.get(key)?;
-            if entry.live(now) {
-                return Some(entry.claims.clone());
-            }
+        let live = self.entries.read_sync(key, |_, entry| {
+            entry.live(now).then(|| entry.claims.clone())
+        })?;
+        if live.is_some() {
+            return live;
         }
         if self
             .entries
-            .remove_if(key, |_, entry| !entry.live(now))
+            .remove_if_sync(key, |entry| !entry.live(now))
             .is_some()
         {
             self.taken.fetch_sub(1, Ordering::Relaxed);
@@ -160,7 +160,7 @@ impl ClaimsCache {
         };
         // The same token verified twice at once: the second store replaces
         // the first and gives its slot back.
-        if self.entries.insert(key, entry).is_some() {
+        if self.entries.upsert_sync(key, entry).is_some() {
             self.taken.fetch_sub(1, Ordering::Relaxed);
         }
     }
@@ -189,7 +189,7 @@ impl ClaimsCache {
     /// Drop every entry no longer valid at `now`, giving their slots back.
     fn sweep(&self, now: Now) {
         let mut freed = 0usize;
-        self.entries.retain(|_, entry| {
+        self.entries.retain_sync(|_, entry| {
             let keep = entry.live(now);
             freed += usize::from(!keep);
             keep

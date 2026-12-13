@@ -2,8 +2,8 @@
 //!
 //! Holds one value per key: the theoretical arrival time (TAT), as milliseconds
 //! since the store's base instant. The check is synchronous and lock-free across
-//! keys (a `DashMap` shard lock is held only for the single key being updated),
-//! so it adds no measurable latency to the request path.
+//! keys (a bucket lock is held only for the single key being updated), so it
+//! adds no measurable latency to the request path.
 //!
 //! This is always the authority for the local limit decision. Cross-instance
 //! reconciliation, when enabled, sits beside it and is updated asynchronously;
@@ -12,8 +12,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use dashmap::mapref::entry::Entry;
-
+use super::counted_map::{CountedMap, MapEntry};
 use super::gcra::{Gcra, Verdict};
 
 /// Run eviction of drained entries at most once per this interval.
@@ -40,7 +39,7 @@ const HW_SWEEP_MIN_MS: u64 = 1_000;
 #[derive(Debug)]
 pub struct GcraStore {
     /// key → TAT in nanoseconds since `base`.
-    tats: dashmap::DashMap<String, u64>,
+    tats: CountedMap<String, u64>,
     base: Instant,
     last_sweep_ms: AtomicU64,
 }
@@ -55,7 +54,7 @@ impl GcraStore {
     /// Create an empty store.
     pub fn new() -> Self {
         Self {
-            tats: dashmap::DashMap::new(),
+            tats: CountedMap::new(),
             base: Instant::now(),
             last_sweep_ms: AtomicU64::new(0),
         }
@@ -68,7 +67,7 @@ impl GcraStore {
         self.maybe_sweep(now);
 
         // A key seen before is updated in place, with no owned copy of it.
-        if let Some(mut tat) = self.tats.get_mut(key) {
+        if let Some(mut tat) = self.tats.get(key) {
             let verdict = gcra.check(Some(Duration::from_nanos(*tat)), now);
             if verdict.allowed {
                 *tat = dur_nanos(verdict.new_tat);
@@ -76,7 +75,7 @@ impl GcraStore {
             return verdict;
         }
         match self.tats.entry(key.to_string()) {
-            Entry::Occupied(mut o) => {
+            MapEntry::Occupied(mut o) => {
                 let stored = Some(Duration::from_nanos(*o.get()));
                 let verdict = gcra.check(stored, now);
                 if verdict.allowed {
@@ -84,7 +83,7 @@ impl GcraStore {
                 }
                 verdict
             }
-            Entry::Vacant(v) => {
+            MapEntry::Vacant(v) => {
                 let verdict = gcra.check(None, now);
                 if verdict.allowed {
                     v.insert(dur_nanos(verdict.new_tat));

@@ -35,7 +35,7 @@ doc = false
 
 [dependencies]
 # HTTP framework of the proxy's routes; `serve` runs connections on hyper-util.
-axum = { version = "0.8", features = ["macros"] }
+axum = "0.8"
 # `util`: the guarded gRPC and fallback paths are boxed services.
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.7", features = ["trace"] }
@@ -115,11 +115,15 @@ tracing = "0.1"
 thiserror = "2"
 anyhow = "1"
 
-# Metrics
-prometheus = "0.14"
+# Metrics: the text exposition of the process-wide default registry. The
+# default `protobuf` feature serves only the binary exposition format and the
+# push gateway, neither of which the proxy uses, and pulls in protobuf 3 with
+# thiserror 1.
+prometheus = { version = "0.14", default-features = false }
 
-# Rate limiting (Shield middleware)
-dashmap = "6"
+# Concurrent maps of the rate limiter and the claims cache: per-bucket locks,
+# updated in place on the request path.
+scc = "3"
 async-trait = "0.1"
 ipnet = "2"
 # Optional shared rate-limit store for multi-instance deployments.
@@ -224,7 +228,7 @@ criterion = { version = "0.8", default-features = false, features = ["async_toki
 # The embedding-hooks integration test (tests/hooks.rs) writes hook impls using
 # only these (the same crates a real embedder uses — none is an HTTP framework)
 # and drives the resulting router via axum + tower for assertions.
-axum = { version = "0.8", features = ["macros"] }
+axum = "0.8"
 http = "1"
 bytes = "1"
 async-trait = "0.1"

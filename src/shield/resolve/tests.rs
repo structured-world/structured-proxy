@@ -85,7 +85,7 @@ async fn actively_used_stale_entry_survives_eviction() {
     let old = Instant::now()
         .checked_sub(Duration::from_secs(600))
         .expect("clock supports the offset");
-    svc.cache.insert(
+    svc.cache.upsert(
         "k".to_string(),
         Cached {
             profile: Some(profile_from_numbers(10, 10).unwrap()),
@@ -96,7 +96,7 @@ async fn actively_used_stale_entry_survives_eviction() {
     let _ = svc.resolve("k");
     svc.sweep();
     assert!(
-        svc.cache.contains_key("k"),
+        svc.cache.get("k").is_some(),
         "an actively-used stale entry must not be evicted during an outage"
     );
 }
