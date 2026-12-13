@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [9.1.1](https://github.com/structured-world/structured-proxy/compare/v9.1.0...v9.1.1) - 2026-12-13
+
+### Other
+
+- *(deps)* drop dependencies that pull superseded majors ([#189](https://github.com/structured-world/structured-proxy/pull/189))
+
 ## [9.1.0](https://github.com/structured-world/structured-proxy/compare/v9.0.1...v9.1.0) - 2026-12-11
 
 ### Added
