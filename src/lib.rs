@@ -512,6 +512,17 @@ impl ProxyServer {
         self
     }
 
+    /// Set the upstream response deadline for a fully qualified transcoded RPC.
+    /// See [`transcode::TranscodeOptions::with_rpc_response_deadline`].
+    pub fn with_rpc_response_deadline(
+        mut self,
+        rpc: impl Into<String>,
+        deadline: std::time::Duration,
+    ) -> Self {
+        self.transcode = self.transcode.with_rpc_response_deadline(rpc, deadline);
+        self
+    }
+
     /// Wrap NDJSON stream lines in `{"result"}` / `{"error"}` envelopes; see
     /// [`transcode::TranscodeOptions::with_ndjson_envelope`].
     pub fn with_ndjson_envelope(mut self, enabled: bool) -> Self {

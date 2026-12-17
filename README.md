@@ -1369,6 +1369,10 @@ The hooks are:
   credentialed one, not the permissive development default.
 - **`with_error_details`**: chooses which transcoded routes return the
   upstream's `google.rpc.Status` details (see [Error responses](#error-responses)).
+- **`with_rpc_response_deadline`**: sets how long the proxy waits for upstream
+  response headers for the HTTP bindings of a fully qualified protobuf RPC.
+  Other RPCs keep the five-second default. The client can set a shorter
+  deadline with `grpc-timeout`.
 - **`with_denied_response_headers`**: keeps upstream response metadata keys
   off the HTTP responses (see [Upstream controls](#upstream-controls)).
 - **`with_forwarded_header_refusal`**: answers a transcoded request refused

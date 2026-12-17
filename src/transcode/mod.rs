@@ -141,6 +141,8 @@ struct RouteEntry {
     /// gRPC path (e.g., "/sid.v1.AuthService/OpaqueLoginStart"), parsed once at
     /// route-build time so each request clones a cheap `Bytes` refcount.
     grpc_path: axum::http::uri::PathAndQuery,
+    /// Time to receive the upstream response headers for this binding.
+    upstream_response_deadline: Duration,
     /// Method descriptor for input/output message resolution.
     method: MethodDescriptor,
     /// Server-streaming RPC (NDJSON / SSE, or chunked HttpBody).
@@ -208,6 +210,7 @@ impl RouteEntry {
 /// ```
 #[derive(Debug, Clone, Default)]
 pub struct TranscodeOptions {
+    upstream_response_deadlines: HashMap<String, Duration>,
     pub(crate) error_details: ErrorDetailsPolicy,
     pub(crate) ndjson_envelope: bool,
     pub(crate) denied_response_headers: Arc<[HeaderName]>,
@@ -217,6 +220,19 @@ pub struct TranscodeOptions {
 }
 
 impl TranscodeOptions {
+    /// Set how long the proxy waits for response headers for all HTTP
+    /// bindings of a fully qualified protobuf RPC, such as `pkg.Service.Call`.
+    /// The client may request a shorter deadline with `grpc-timeout`.
+    pub fn with_rpc_response_deadline(
+        mut self,
+        rpc: impl Into<String>,
+        deadline: Duration,
+    ) -> Self {
+        self.upstream_response_deadlines
+            .insert(rpc.into(), deadline);
+        self
+    }
+
     /// Transcode only the RPCs `selection` names (every annotated one by
     /// default).
     pub fn with_selection(mut self, selection: RpcSelection) -> Self {
@@ -690,6 +706,12 @@ fn path_tables(
             binding.entry.error_details = status_details[slot].clone();
         }
         binding.entry.ndjson_envelope = options.ndjson_envelope;
+        if let Some(deadline) = options
+            .upstream_response_deadlines
+            .get(binding.entry.method.full_name())
+        {
+            binding.entry.upstream_response_deadline = *deadline;
+        }
         binding.entry.denied_headers = options.denied_response_headers.clone();
         binding.entry.refusal = options.refusal.clone();
         binding.entry.json_body_only = options.json_bodies_only
@@ -1575,11 +1597,12 @@ fn prepare(
     if let Some(address) = address {
         request.extensions_mut().insert(address);
     }
-    // Only the client's own deadline travels upstream: a default one would
+    // Only the client's own deadline travels upstream: the proxy's one would
     // cut a long server stream short on an upstream that applies
     // `grpc-timeout` to the whole call.
+    let response_deadline = entry.upstream_response_deadline;
     let deadline = metadata::apply_request_deadline(&mut request, headers)
-        .map_or(UPSTREAM_DEADLINE, |client| client.min(UPSTREAM_DEADLINE));
+        .map_or(response_deadline, |client| client.min(response_deadline));
     Ok((request, deadline))
 }
 
@@ -2048,6 +2071,7 @@ fn extract_routes(pool: &DescriptorPool, selection: &RpcSelection) -> Vec<RouteE
                     http_path: binding.path,
                     http_method: binding.method,
                     grpc_path: grpc_path.clone(),
+                    upstream_response_deadline: UPSTREAM_DEADLINE,
                     method: method.clone(),
                     streaming,
                     request_body: request_body(&input, binding.body),
