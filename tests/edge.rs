@@ -625,13 +625,10 @@ fn a_scope_that_covers_no_traffic_fails_the_build() {
 
 // --- deadlines ---------------------------------------------------------------
 
-#[tokio::test(start_paused = true)]
-async fn in_process_rpc_response_deadline_can_exceed_the_default() {
-    use std::time::Duration;
-
+/// The proxy in process in front of `Edge`, with `Hang` given `deadline`.
+async fn hang_with_response_deadline(deadline: std::time::Duration) -> common::App {
     let pool = pool();
-    let deadline = Duration::from_secs(9);
-    let app = common::app(
+    common::app(
         common::Upstream::InProcess,
         Edge { pool: pool.clone() },
         |_| {
@@ -640,11 +637,28 @@ async fn in_process_rpc_response_deadline_can_exceed_the_default() {
                 .with_rpc_response_deadline("test.v1.Edge.Hang", deadline)
         },
     )
-    .await;
+    .await
+}
+
+#[tokio::test(start_paused = true)]
+async fn in_process_rpc_response_deadline_can_exceed_the_default() {
+    let deadline = std::time::Duration::from_secs(9);
+    let app = hang_with_response_deadline(deadline).await;
     let started = tokio::time::Instant::now();
     let (status, body) = get(&app, "/v1/hang", &[("grpc-timeout", "1M")]).await;
     assert_eq!(status, StatusCode::GATEWAY_TIMEOUT, "{body}");
     assert_eq!(started.elapsed(), deadline);
+}
+
+#[tokio::test(start_paused = true)]
+async fn in_process_client_deadline_shorter_than_the_rpc_response_deadline_ends_the_call() {
+    // A configured RPC deadline is a ceiling, not a floor: the client's
+    // shorter `grpc-timeout` still ends the call.
+    let app = hang_with_response_deadline(std::time::Duration::from_secs(9)).await;
+    let started = tokio::time::Instant::now();
+    let (status, body) = get(&app, "/v1/hang", &[("grpc-timeout", "250m")]).await;
+    assert_eq!(status, StatusCode::GATEWAY_TIMEOUT, "{body}");
+    assert_eq!(started.elapsed(), std::time::Duration::from_millis(250));
 }
 
 #[tokio::test]
