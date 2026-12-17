@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [9.2.0](https://github.com/structured-world/structured-proxy/compare/v9.1.1...v9.2.0) - 2026-12-17
+
+### Added
+
+- *(transcode)* set per-rpc response deadlines ([#193](https://github.com/structured-world/structured-proxy/pull/193))
+
+### Other
+
+- *(deps)* bump taiki-e/install-action from 2.90.14 to 2.91.1 ([#191](https://github.com/structured-world/structured-proxy/pull/191))
+
 ## [9.1.1](https://github.com/structured-world/structured-proxy/compare/v9.1.0...v9.1.1) - 2026-12-13
 
 ### Other
