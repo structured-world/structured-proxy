@@ -1555,15 +1555,10 @@ The client address is resolved before every guard. Guards run in this order:
 a required client address, maintenance, concurrency limit, rate limits keyed
 before auth, JWT, rate limits keyed by claims, ext_authz, the auth decider.
 
-<div align="center">
+## Funding
 
-## Support the Project
-
-<img src="./assets/usdt-qr.svg" alt="USDT TRC-20 Donation QR Code" width="200">
-
-USDT (TRC-20): `TFDsezHa1cBkoeZT5q2T49Wp66K8t2DmdA`
-
-</div>
+[Donate to Structured World](https://sw.foundation/donate?repo=structured-world%2Fstructured-proxy)
+to support open source development.
 
 ## License
 
