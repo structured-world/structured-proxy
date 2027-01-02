@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [9.2.1](https://github.com/structured-world/structured-proxy/compare/v9.2.0...v9.2.1) - 2027-01-02
+
+### Other
+
+- replace wallet links with foundation funding ([#199](https://github.com/structured-world/structured-proxy/pull/199))
+- *(deps)* bump taiki-e/install-action from 2.91.1 to 2.91.10 ([#197](https://github.com/structured-world/structured-proxy/pull/197))
+
 ## [9.2.0](https://github.com/structured-world/structured-proxy/compare/v9.1.1...v9.2.0) - 2026-12-17
 
 ### Added
